@@ -176,6 +176,8 @@
       s => { if (!s.metadata.hasPendingWrites) agendar(); },
       e => { console.error(e); status('Sem permissão: confira as regras', '#f43f5e'); $('sync-erro').textContent = e.message; });
     sincronizar();
+    // pega a lista nova se ela foi trocada em outro aparelho
+    refCrono().get().then(d => { if (d.exists) usarCrono(JSON.parse(d.data().json)); }).catch(() => {});
   }
   async function carregar() {
     if (CRONO.length) return abrirApp();
@@ -205,6 +207,59 @@
       porta('Não deu certo (' + (err.code || err.message) + '). Tente de novo.', 'crono');
     }
   };
+
+  /* ---------- Trocar o cronograma ---------- */
+  function validarCrono(lista) {
+    if (!Array.isArray(lista) || !lista.length) throw new Error('arquivo errado');
+    const areas = new Set([...AREAS.map(a => a.name), 'Clínica Médica', 'GO']);
+    lista.forEach((i, n) => {
+      const onde = 'item ' + (n + 1) + ': ';
+      if (!Array.isArray(i) || i.length !== 4) throw new Error(onde + 'precisa ter semana, área, tipo e título');
+      if (!Number.isInteger(i[0]) || i[0] < 1 || i[0] > 47) throw new Error(onde + 'semana deve ser um número de 1 a 47');
+      if (!areas.has(i[1])) throw new Error(onde + 'área desconhecida "' + i[1] + '"');
+    });
+  }
+  async function trocarCrono(e) {
+    const arquivo = e.target.files[0];
+    e.target.value = '';
+    if (!arquivo || !user) return;
+    try {
+      const lista = JSON.parse(await arquivo.text());
+      validarCrono(lista);
+      if (!confirm('Trocar o cronograma por este, com ' + lista.length + ' assuntos? Os que você criou no app continuam.')) return;
+      while (rodando) await new Promise(r => setTimeout(r, 200));
+      if ((await sincronizar()) !== true) throw new Error('sincronize antes de trocar');
+      await refCrono().set({ json: JSON.stringify(lista) });
+      usarCrono(lista);
+      // blocos da agenda deixam de apontar para assuntos antigos
+      [...(state.agenda || []), ...(state.lifeWeek || [])].forEach(i => {
+        if (String(i.topicId || '').startsWith('m_')) i.topicId = null;
+      });
+      delete state.cronoVer;
+      aplicarCrono(state);
+      ajustarAreas();
+      saveState();
+      renderAll();
+      lucide.createIcons();
+      fecharSync();
+      alert('Cronograma atualizado!');
+    } catch (err) {
+      alert('Não troquei o cronograma: ' + (err.code || err.message));
+    }
+  }
+  function criarBotaoCrono() {
+    const caixa = $('sync-logado');
+    const rotulo = document.createElement('label');
+    rotulo.className = 'block w-full py-2.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold text-center cursor-pointer';
+    rotulo.textContent = 'Atualizar cronograma';
+    const campo = document.createElement('input');
+    campo.type = 'file';
+    campo.accept = '.json';
+    campo.className = 'hidden';
+    campo.addEventListener('change', trocarCrono);
+    rotulo.appendChild(campo);
+    caixa.insertBefore(rotulo, caixa.lastElementChild);
+  }
 
   window.abrirSync = () => {
     $('sync-modal').classList.remove('hidden');
@@ -236,6 +291,7 @@
   };
 
   window.addEventListener('load', () => {
+    criarBotaoCrono();
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
     const cfg = window.FIREBASE_CONFIG;
     if (!window.firebase) return porta('Sem conexão com o Firebase. Confira a internet e recarregue.');
